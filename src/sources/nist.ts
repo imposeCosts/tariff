@@ -2,7 +2,7 @@ import type { Doc, Link } from "../db/store.js";
 import { fetchBytes } from "../fetch/download.js";
 import { pinFor, rawUrl } from "../fetch/github.js";
 import { clip, cleanMarkdown, plain } from "../util/text.js";
-import { type Source, snapshotSource } from "./types.js";
+import { type Source, type SourceMeta, snapshotSource } from "./types.js";
 
 const MONTH = 30 * 24 * 60;
 const NIST_LICENSE = {
@@ -50,46 +50,78 @@ function prose(parts: OscalPart[] | undefined, params: Map<string, string>, dept
   return out.join("\n");
 }
 
-export function parse80053(catalog: { catalog?: { metadata?: { version?: string }; groups?: Array<{ id: string; title: string; controls?: OscalControl[] }> } }): {
-  docs: Doc[];
-  links: Link[];
-  version?: string;
-} {
+export interface OscalOpts {
+  prefix: string;
+  /** OSCAL control id -> the id part of a Tariff doc id. */
+  idOf: (oscalId: string) => string;
+  tags: string[];
+  url: string;
+  /** Title for a control; defaults to "<label> <OSCAL title>". */
+  titleOf?: (label: string, c: OscalControl) => string;
+  /** Requirements withdrawn upstream carry no prose at all. Leave them out. */
+  skipEmpty?: boolean;
+}
+
+type OscalCatalog = { catalog?: { metadata?: { version?: string }; groups?: Array<{ id: string; title: string; controls?: OscalControl[] }> } };
+
+/** Walk any OSCAL control catalog (SP 800-53, the AI RMF, SP 800-171/172) into docs and links. */
+export function parseOscal(catalog: OscalCatalog, o: OscalOpts): { docs: Doc[]; links: Link[]; version?: string } {
   const docs: Doc[] = [];
   const links: Link[] = [];
   const walk = (c: OscalControl, family: string, parent?: string) => {
     if (c.props?.some((p) => p.name === "status" && p.value === "withdrawn")) return;
-    const label = controlLabel(c.id);
-    const id = `nist-800-53:${label}`;
+    const label = o.idOf(c.id);
+    const id = `${o.prefix}:${label}`;
     const params = new Map((c.params ?? []).map((p) => [p.id, p.label ?? (p.select?.choice ? p.select.choice.join(" | ") : "organization-defined value")]));
     const statement = prose(c.parts?.filter((p) => p.name === "statement"), params);
     const guidance = prose(c.parts?.filter((p) => p.name === "guidance"), params);
+    if (o.skipEmpty && !statement && !guidance) return;
     docs.push({
       id,
       kind: "control",
-      title: `${label} ${c.title}`,
+      title: o.titleOf ? o.titleOf(label, c) : `${label} ${c.title}`,
       summary: clip(plain(statement), 600),
       body: cleanMarkdown(`${statement}${guidance ? `\n\n## Discussion\n\n${guidance}` : ""}\n\nFamily: ${family}`),
-      url: "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
-      tags: ["nist", "800-53", family.toLowerCase()],
+      url: o.url,
+      tags: [...o.tags, family.toLowerCase()],
     });
     if (parent) links.push({ src: id, dst: parent, rel: "child-of" });
-    for (const l of c.links ?? []) if (l.rel === "related" && l.href.startsWith("#")) links.push({ src: id, dst: `nist-800-53:${controlLabel(l.href.slice(1))}`, rel: "related" });
+    for (const l of c.links ?? []) if (l.rel === "related" && l.href.startsWith("#")) links.push({ src: id, dst: `${o.prefix}:${o.idOf(l.href.slice(1))}`, rel: "related" });
     for (const sub of c.controls ?? []) walk(sub, family, id);
   };
   for (const g of catalog.catalog?.groups ?? []) for (const c of g.controls ?? []) walk(c, g.title);
-  return { docs, links, version: catalog.catalog?.metadata?.version ? `SP 800-53 rev5 ${catalog.catalog.metadata.version}` : undefined };
+  return { docs, links, version: catalog.catalog?.metadata?.version };
 }
 
-export const nist80053: Source = snapshotSource(
+export function parse80053(catalog: OscalCatalog): { docs: Doc[]; links: Link[]; version?: string } {
+  const { docs, links, version } = parseOscal(catalog, { prefix: "nist-800-53", idOf: controlLabel, tags: ["nist", "800-53"], url: "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final" });
+  return { docs, links, version: version ? `SP 800-53 rev5 ${version}` : undefined };
+}
+
+/** "SP_800_171_03.01.01" -> "3.1.1"; letter suffixes survive ("01E" -> "1E"). */
+const cuiLabel = (prefix: string) => (oscalId: string) =>
+  oscalId.replace(new RegExp(`^${prefix}_`), "").split(".").map((seg) => seg.replace(/^0+(?=\d)/, "")).join(".");
+
+/** A catalog from usnistgov/oscal-content, pinned like the other NIST sources. */
+function oscalSource(meta: SourceMeta, path: string, opts: OscalOpts, version: (v: string) => string): Source {
+  return snapshotSource(
+    meta,
+    async (ctx) => {
+      const repo = "usnistgov/oscal-content";
+      const { pin, changed } = await pinFor(repo, "main", ctx);
+      if (!changed) return "unchanged";
+      const r = await fetchBytes(rawUrl(repo, pin.sha, path), { maxBytes: 64 * 1024 * 1024 });
+      const out = parseOscal(JSON.parse(r.body.toString("utf8")), opts);
+      return { ...out, version: out.version ? version(out.version) : undefined, cursor: { pin } };
+    },
+  );
+}
+
+export const nist80053: Source = oscalSource(
   { id: "nist-800-53", name: "NIST SP 800-53 Rev. 5", group: "nist", homepage: "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final", ...NIST_LICENSE, redistribute: "full", cadenceMinutes: MONTH },
-  async (ctx) => {
-    const repo = "usnistgov/oscal-content";
-    const { pin, changed } = await pinFor(repo, "main", ctx);
-    if (!changed) return "unchanged";
-    const r = await fetchBytes(rawUrl(repo, pin.sha, "nist.gov/SP800-53/rev5/json/NIST_SP-800-53_rev5_catalog.json"), { maxBytes: 64 * 1024 * 1024 });
-    return { ...parse80053(JSON.parse(r.body.toString("utf8"))), cursor: { pin } };
-  },
+  "nist.gov/SP800-53/rev5/json/NIST_SP-800-53_rev5_catalog.json",
+  { prefix: "nist-800-53", idOf: controlLabel, tags: ["nist", "800-53"], url: "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final" },
+  (v) => `SP 800-53 rev5 ${v}`,
 );
 
 // ---------------------------------------------------------------------------
@@ -186,4 +218,51 @@ export const ssdf: Source = snapshotSource(
   },
 );
 
-export const NIST_SOURCES: Source[] = [nist80053, csf, ssdf];
+// ---------------------------------------------------------------------------
+// AI RMF (AI 100-1), SP 800-171 rev3 and SP 800-172: the same OSCAL repo
+// ---------------------------------------------------------------------------
+
+export const aiRmf: Source = oscalSource(
+  { id: "nist-ai-rmf", name: "NIST AI RMF (AI 100-1)", group: "nist", homepage: "https://www.nist.gov/itl/ai-risk-management-framework", ...NIST_LICENSE, redistribute: "full", cadenceMinutes: MONTH },
+  "nist.gov/AI100-1/ver1/json/NIST_AI-RMF_v1_catalog.json",
+  { prefix: "nist-ai-rmf", idOf: (id) => id, tags: ["nist", "ai-rmf"], url: "https://www.nist.gov/itl/ai-risk-management-framework", titleOf: (label, c) => c.title.replace(/_/g, " ") || label },
+  (v) => `AI RMF ${v}`,
+);
+
+export const s800171: Source = oscalSource(
+  { id: "nist-800-171", name: "NIST SP 800-171 Rev. 3", group: "nist", homepage: "https://csrc.nist.gov/pubs/sp/800/171/r3/final", ...NIST_LICENSE, redistribute: "full", cadenceMinutes: MONTH },
+  "nist.gov/SP800-171/rev3/json/NIST_SP800-171_rev3_catalog.json",
+  { prefix: "nist-800-171", idOf: cuiLabel("SP_800_171"), tags: ["nist", "800-171", "cui"], url: "https://csrc.nist.gov/pubs/sp/800/171/r3/final", skipEmpty: true },
+  (v) => `SP 800-171 rev3 ${v}`,
+);
+
+export const s800172: Source = oscalSource(
+  { id: "nist-800-172", name: "NIST SP 800-172", group: "nist", homepage: "https://csrc.nist.gov/pubs/sp/800/172/final", ...NIST_LICENSE, redistribute: "full", cadenceMinutes: MONTH },
+  "nist.gov/SP800-172/rev3/json/NIST_SP800-172_rev3_catalog.json",
+  { prefix: "nist-800-172", idOf: cuiLabel("SP_800_172"), tags: ["nist", "800-172", "cui"], url: "https://csrc.nist.gov/pubs/sp/800/172/final", skipEmpty: true },
+  (v) => `SP 800-172 ${v}`,
+);
+
+// ---------------------------------------------------------------------------
+// Pointers to NIST guides that have no machine-readable catalogue: title, our
+// summary and a link, no upstream text.
+// ---------------------------------------------------------------------------
+
+const GUIDE_POINTERS: Array<[sp: string, title: string, summary: string, url: string]> = [
+  ["800-207", "Zero Trust Architecture", "NIST's zero trust guidance: never base trust on network location, verify every request, grant least-privilege access and assess risk continuously.", "https://csrc.nist.gov/pubs/sp/800/207/final"],
+  ["800-190", "Application Container Security Guide", "Security guidance for container platforms: image integrity, runtime protection and orchestrator security.", "https://csrc.nist.gov/pubs/sp/800/190/final"],
+  ["800-161", "Cybersecurity Supply Chain Risk Management (C-SCRM)", "How to identify and manage security risks across the supply chain of systems, components and services.", "https://csrc.nist.gov/pubs/sp/800/161/r1/final"],
+  ["800-122", "Guide to Protecting the Confidentiality of PII", "How to categorize and protect personally identifiable information.", "https://csrc.nist.gov/pubs/sp/800/122/final"],
+  ["800-30", "Guide for Conducting Risk Assessments", "How to run risk assessments for information systems and organizations.", "https://csrc.nist.gov/pubs/sp/800/30/r1/final"],
+  ["800-61", "Incident Response Recommendations", "Guidance on incident handling: preparation, detection and analysis, containment, eradication and recovery.", "https://csrc.nist.gov/pubs/sp/800/61/r2/final"],
+];
+
+export const nistGuides: Source = snapshotSource(
+  { id: "nist-guides", name: "NIST guide pointers", group: "guides", homepage: "https://csrc.nist.gov/publications", ...NIST_LICENSE, redistribute: "summary", cadenceMinutes: MONTH * 6 },
+  async () => ({
+    docs: GUIDE_POINTERS.map(([sp, title, summary, url]) => ({ id: `nist-sp:${sp}`, kind: "guide" as const, title: `NIST SP ${sp}: ${title}`, summary, url, tags: ["nist", "guide"] })),
+    links: [],
+  }),
+);
+
+export const NIST_SOURCES: Source[] = [nist80053, csf, ssdf, aiRmf, s800171, s800172, nistGuides];

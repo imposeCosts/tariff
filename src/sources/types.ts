@@ -1,6 +1,6 @@
 import type { Doc, Link, Redistribute, Store } from "../db/store.js";
 
-export type SourceGroup = "owasp" | "mitre" | "nist" | "vulns" | "policy";
+export type SourceGroup = "owasp" | "mitre" | "nist" | "vulns" | "policy" | "advisories" | "guides" | "regulation";
 
 export interface SourceMeta {
   id: string;
@@ -43,6 +43,26 @@ export interface SyncResult {
 
 export interface Source extends SourceMeta {
   sync(ctx: SyncContext): Promise<SyncResult>;
+}
+
+/** A stored docs row back to a Doc (the body survives; `summary`-mode sources never stored one). */
+export function docFromRow(r: { id: string; kind: string; title: string; summary: string; body: string | null; url: string | null; version: string | null; tags: string }): Doc {
+  return { id: r.id, kind: r.kind as Doc["kind"], title: r.title, summary: r.summary, body: r.body, url: r.url ?? undefined, version: r.version ?? undefined, tags: r.tags ? r.tags.split(" ") : [] };
+}
+
+/**
+ * Replace one source's docs and links, keeping the stored ones for ids that `fresh` does not
+ * touch and dropping `removed` (withdrawn upstream). For sources that only fetch what changed.
+ */
+export function mergeReplace(ctx: SyncContext, sourceId: string, redistribute: Redistribute, fresh: Array<{ doc: Doc; links: Link[] }>, removed: Iterable<string> = [], version?: string): number {
+  const freshIds = new Set(fresh.map((f) => f.doc.id));
+  const removedIds = new Set(removed);
+  const keptDocs = (ctx.store.q("SELECT id, kind, title, summary, body, url, version, tags FROM docs WHERE source = ?").all(sourceId) as Array<Parameters<typeof docFromRow>[0]>)
+    .filter((d) => !freshIds.has(d.id) && !removedIds.has(d.id))
+    .map(docFromRow);
+  const keptLinks = (ctx.store.q("SELECT src, dst, rel FROM links WHERE source = ?").all(sourceId) as Array<{ src: string; dst: string; rel: string }>)
+    .filter((l) => !freshIds.has(l.src) && !freshIds.has(l.dst) && !removedIds.has(l.src) && !removedIds.has(l.dst));
+  return ctx.store.replaceSourceDocs(sourceId, redistribute, [...keptDocs, ...fresh.map((f) => f.doc)], [...keptLinks, ...fresh.flatMap((f) => f.links)], version);
 }
 
 /** A source whose whole content is reloaded each time (guides, standards, catalogues). */

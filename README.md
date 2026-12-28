@@ -4,11 +4,13 @@
 
 Tariff is part of [Toll](https://toll.dev): *impose costs on attackers*. A tariff is the published schedule of tolls: the reference everyone checks against. This one collects the open security references a developer or a coding agent needs and keeps them current:
 
-- **OWASP:** Top 10:2025, API Security Top 10:2023, Top 10 for LLM Applications 2025, ASVS 5.0, WSTG, MASVS, the Cheat Sheet Series
-- **MITRE:** CWE, CAPEC, ATT&CK Enterprise
-- **NIST:** SP 800-53 Rev. 5, Cybersecurity Framework 2.0, SSDF (SP 800-218)
+- **OWASP:** Top 10:2025, API Security Top 10:2023, Top 10 for LLM Applications 2025, Agentic Skills Top 10:2026, ASVS 5.0, WSTG, MASVS, MASWE, MASTG, the Cheat Sheet Series
+- **MITRE:** CWE, CAPEC, ATT&CK (Enterprise, Mobile, ICS), ATLAS
+- **NIST:** SP 800-53 Rev. 5, Cybersecurity Framework 2.0, SSDF (SP 800-218), AI RMF, SP 800-171 and SP 800-172
+- **Advisories:** CISA cybersecurity advisories (ICSA/ICSMA/VA), Red Hat security advisories (RHSA)
 - **Vulnerabilities, refreshed continuously:** every CVE record (CVE Program), CISA Known Exploited Vulnerabilities, FIRST EPSS, OSV advisories (GitHub Security Advisories, PyPA, Go, RustSec, OpenSSF malicious packages, …), NVD scores
 - **Policy templates:** JupiterOne templates (full text), the SANS template library and CIS Controls (names and links)
+- **Regulations:** GDPR, NIS2, DORA, the Cyber Resilience Act and the AI Act (pointers to the official texts)
 
 Everything is linked: a CWE leads to the ASVS requirements that prevent it, the Top 10 category it belongs to, the Cheat Sheet that explains it, the CAPEC patterns that exploit it, and the CVEs and known-exploited vulnerabilities that carry it.
 
@@ -53,13 +55,16 @@ Every result names its sources and their licences, and says that the text is ref
 |---|---|
 | CWE | `cwe:89` (also `CWE-89`) |
 | CAPEC | `capec:66` |
-| ATT&CK | `attack:T1190`, `attack:T1059.001` |
+| ATT&CK | `attack:T1190`, `attack:T1059.001`, `attack-mobile:T1603`, `attack-ics:T0800` |
+| MITRE ATLAS | `atlas:AML.T0001`, `atlas:AML.M0001` (also `AML.T0001`) |
 | OWASP Top 10 | `owasp-top10:2025:A05` (also `A05:2025`) |
-| API / LLM Top 10 | `owasp-api-top10:2023:API1`, `owasp-llm-top10:2025:LLM01` |
+| API / LLM / Agentic Top 10 | `owasp-api-top10:2023:API1`, `owasp-llm-top10:2025:LLM01`, `owasp-agentic-skills-top10:2026:AST01` |
 | ASVS 5.0 | `asvs:5.0.0:V6.2.1` (also `V6.2.1`) |
 | WSTG / MASVS | `wstg:WSTG-INPV-05`, `masvs:MASVS-STORAGE-1` |
+| MASWE / MASTG | `maswe:MASWE-0018`, `mastg:MASTG-TEST-0326` |
 | Cheat Sheets | `owasp-cs:sql-injection-prevention` |
-| NIST | `nist-800-53:AC-2(1)`, `csf:PR.AA-01`, `ssdf:PW.4.1` |
+| NIST | `nist-800-53:AC-2(1)`, `csf:PR.AA-01`, `ssdf:PW.4.1`, `nist-ai-rmf:GOVERN_1`, `nist-800-171:3.1.1` |
+| Advisories | `cisa:ICSA-26-061-01` (also `ICSA-26-061-01`), `redhat:RHSA-2026:122897` |
 | Policies | `jupiterone-policy:policy/access`, `sans-policy:acceptable-use-policy`, `cis:16` |
 | Vulnerabilities | `CVE-2021-44228`, `GHSA-jfh8-c2jp-5v3q`, `MAL-2025-1234` |
 
@@ -101,7 +106,7 @@ Requires Node.js 24 or later (it uses the built-in `node:sqlite`) and pnpm.
 ```bash
 git clone <this repo> tariff && cd tariff
 pnpm install && pnpm build
-node dist/cli.js sync                 # first run: everything, ~5 minutes and ~2 GB of downloads
+node dist/cli.js sync                 # first run: everything, ~10 minutes and ~2.5 GB of downloads
 node dist/cli.js serve --http 127.0.0.1:8787
 ```
 
@@ -117,13 +122,15 @@ Then keep it current with cron: `sync --due` refreshes only the sources whose in
 | OSV advisories | hourly | each ecosystem's `modified_id.csv`, then only the changed records |
 | NVD | every 2 h | CVSS and CWE for recently modified CVEs that their CNA left unscored |
 | CISA KEV | every 6 h | the catalogue (ETag) |
+| CISA advisories | every 6 h | the CSAF repo's tree, then only the new or revised advisories |
+| Red Hat advisories | daily | the Hydra API, newest first, back to the last release date seen |
 | EPSS | daily | the day's scores |
 | OWASP, MITRE | weekly | pinned commits / ETags |
 | NIST, policy templates | monthly | |
 
 ### Deploy
 
-- **Try it locally:** `docker compose -f docker-compose.test.yml up --build -d` loads the guides, standards, KEV and EPSS (about a minute) and serves them on `127.0.0.1:8787` with relaxed rate limits. Add `--profile vulns` for every CVE record and OSV advisory and the 15-minute refresh loop. Then `claude mcp add --transport http tariff-test http://127.0.0.1:8787/mcp`, or point [Levi](../levi) at it with `LEVI_TARIFF_URL=http://127.0.0.1:8787`.
+- **Try it locally:** `docker compose -f docker-compose.test.yml up --build -d` loads the guides, standards, KEV and EPSS (a couple of minutes) and serves them on `127.0.0.1:8787` with relaxed rate limits. Add `--profile vulns` for every CVE record, OSV advisory, the CISA and Red Hat advisory archives, and the 15-minute refresh loop. Then `claude mcp add --transport http tariff-test http://127.0.0.1:8787/mcp`, or point [Levi](../levi) at it with `LEVI_TARIFF_URL=http://127.0.0.1:8787`.
 - **Docker Compose:** `docker compose up -d` runs `serve` and a `sync` sidecar that refreshes due sources every 15 minutes, sharing one volume ([compose.yaml](compose.yaml)).
 - **Kubernetes:** [deploy/k8s/tariff.yaml](deploy/k8s/tariff.yaml), one pod with a serve container and a sync container on a ReadWriteOnce volume.
 - **systemd:** [deploy/systemd/](deploy/systemd/): `tariff.service`, plus `tariff-sync.service` and a 15-minute `tariff-sync.timer`.
@@ -204,18 +211,20 @@ Tariff's code is Apache-2.0. The data is not: it stays under each source's terms
 | Source | Terms | Served as |
 |---|---|---|
 | OWASP projects | CC BY-SA 4.0 | full text |
-| MITRE CWE, CAPEC, ATT&CK | MITRE terms of use | full text |
-| NIST SP 800-53, CSF, SSDF | U.S. Government work | full text |
+| MITRE CWE, CAPEC, ATT&CK, ATLAS | MITRE terms of use | full text |
+| NIST SP 800-53, CSF, SSDF, AI RMF, SP 800-171/172 | U.S. Government work | full text |
 | CVE records | CVE Program terms of use | full |
-| CISA KEV | U.S. Government work | full |
+| CISA KEV and advisories | U.S. Government work | full |
+| Red Hat advisories | Red Hat security data terms | **summaries and links** |
 | EPSS | FIRST, free use with attribution | full |
 | OSV | per database, mostly CC BY 4.0 | full |
 | NVD | NVD terms of use | scores |
 | JupiterOne policy templates | CC BY-SA 4.0 | full text |
 | SANS policy templates | SANS terms | **names and links only** |
 | CIS Controls v8.1 | CC BY-NC-ND 4.0 | **names and links only** |
+| EU regulations (GDPR, NIS2, DORA, CRA, AI Act) | EUR-Lex reuse policy | **pointers to the official texts** |
 
-This product uses data from the NVD API but is not endorsed or certified by the NVD. CVE® is a registered trademark of The MITRE Corporation; CWE™, CAPEC™ and ATT&CK® are trademarks of The MITRE Corporation. Tariff is not affiliated with OWASP, MITRE, NIST, CISA, FIRST, SANS or CIS.
+This product uses data from the NVD API but is not endorsed or certified by the NVD. CVE® is a registered trademark of The MITRE Corporation; CWE™, CAPEC™, ATT&CK® and ATLAS™ are trademarks of The MITRE Corporation. Tariff is not affiliated with OWASP, MITRE, NIST, CISA, Red Hat, FIRST, SANS, CIS or the European Union.
 
 The full table with attributions: [NOTICE.md](NOTICE.md) (`tariff licenses --notice`).
 

@@ -1,14 +1,14 @@
 # A local Tariff for testing the MCP server and REST API.
 #
 #   docker compose -f docker-compose.test.yml up --build -d
-#   docker compose -f docker-compose.test.yml logs -f seed     # first sync: about a minute
+#   docker compose -f docker-compose.test.yml logs -f seed     # first sync: a couple of minutes
 #   curl -s localhost:8787/v1/search?q=sql+injection
 #   claude mcp add --transport http tariff-test http://127.0.0.1:8787/mcp
 #
 # `seed` loads the small sources once (OWASP, MITRE, NIST, policy templates, KEV, EPSS:
-# about 100 MB of downloads), then `serve` starts on 127.0.0.1:8787 with relaxed rate limits.
-# The full vulnerability feeds (every CVE record, OSV advisories, NVD: a few GB, ~5 minutes)
-# are opt-in:
+# a couple of hundred MB of downloads), then `serve` starts on 127.0.0.1:8787 with relaxed
+# rate limits. The heavy feeds (every CVE record, OSV advisories, NVD, the CISA and Red Hat
+# advisory archives: a few GB, ~10 minutes) are opt-in:
 #
 #   docker compose -f docker-compose.test.yml --profile vulns up -d
 #
@@ -38,7 +38,7 @@ services:
     command:
       - >-
         node /app/dist/cli.js sync --source
-        ${TARIFF_TEST_SOURCES:-mitre-cwe mitre-capec mitre-attack owasp-cheatsheets owasp-top10 owasp-api-top10 owasp-llm-top10 owasp-asvs owasp-wstg owasp-masvs nist-800-53 nist-csf nist-ssdf sans-policies cis-controls jupiterone-policies cisa-kev first-epss}
+        ${TARIFF_TEST_SOURCES:-mitre-cwe mitre-capec mitre-attack mitre-attack-mobile mitre-attack-ics mitre-atlas owasp-cheatsheets owasp-top10 owasp-api-top10 owasp-llm-top10 owasp-asvs owasp-wstg owasp-masvs owasp-maswe owasp-mastg owasp-agentic-skills-top10 nist-800-53 nist-csf nist-ssdf nist-ai-rmf nist-800-171 nist-800-172 nist-guides sans-policies cis-controls jupiterone-policies cisa-kev cisa-guides eu-regulations first-epss}
         || echo "seed: some sources failed; serving what loaded"
     restart: "no"
 

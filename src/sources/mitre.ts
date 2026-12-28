@@ -2,7 +2,7 @@ import { XMLParser } from "fast-xml-parser";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Doc, Link } from "../db/store.js";
-import { fetchBytes, fetchToFile } from "../fetch/download.js";
+import { fetchBytes, fetchJson, fetchToFile } from "../fetch/download.js";
 import { readZip } from "../fetch/zip.js";
 import { clip, cleanMarkdown, plain } from "../util/text.js";
 import { type Source, snapshotSource } from "./types.js";
@@ -153,6 +153,7 @@ export const capec: Source = snapshotSource(
 
 interface StixObject {
   type: string;
+  id?: string;
   name?: string;
   description?: string;
   revoked?: boolean;
@@ -161,30 +162,49 @@ interface StixObject {
   x_mitre_version?: string;
   kill_chain_phases?: Array<{ phase_name: string }>;
   external_references?: Array<{ source_name: string; external_id?: string; url?: string }>;
+  relationship_type?: string;
+  source_ref?: string;
+  target_ref?: string;
 }
 
-export function parseAttack(bundle: { objects?: StixObject[] }): { docs: Doc[]; links: Link[]; version?: string } {
+export interface AttackParseOpts {
+  /** Id prefix for the docs: "attack" (Enterprise), "attack-mobile", "attack-ics". */
+  prefix?: string;
+  /** external_references source_name that carries the technique id. */
+  refSource?: string;
+  /** Version label for the collection object. */
+  version?: (v: string) => string;
+  /** Fallback url for a technique without one. */
+  url?: (id: string) => string;
+  /** First tag, e.g. ["attack", "mobile"]. */
+  tags?: string[];
+}
+
+export function parseAttack(bundle: { objects?: StixObject[] }, o: AttackParseOpts = {}): { docs: Doc[]; links: Link[]; version?: string } {
+  const prefix = o.prefix ?? "attack";
+  const refSource = o.refSource ?? "mitre-attack";
+  const baseTags = o.tags ?? ["attack"];
   const docs: Doc[] = [];
   const links: Link[] = [];
   let version: string | undefined;
-  for (const o of bundle.objects ?? []) {
-    if (o.type === "x-mitre-collection" && o.x_mitre_version) version = `ATT&CK Enterprise v${o.x_mitre_version}`;
-    if (o.type !== "attack-pattern" || o.revoked || o.x_mitre_deprecated) continue;
-    const ref = o.external_references?.find((r) => r.source_name === "mitre-attack" && r.external_id);
+  for (const obj of bundle.objects ?? []) {
+    if (obj.type === "x-mitre-collection" && obj.x_mitre_version) version = o.version ? o.version(obj.x_mitre_version) : `ATT&CK Enterprise v${obj.x_mitre_version}`;
+    if (obj.type !== "attack-pattern" || obj.revoked || obj.x_mitre_deprecated) continue;
+    const ref = obj.external_references?.find((r) => r.source_name === refSource && r.external_id);
     if (!ref?.external_id) continue;
-    const id = `attack:${ref.external_id}`;
-    const desc = cleanMarkdown((o.description ?? "").replace(/\s*\(Citation:[^)]*\)/g, ""));
+    const id = `${prefix}:${ref.external_id}`;
+    const desc = cleanMarkdown((obj.description ?? "").replace(/\s*\(Citation:[^)]*\)/g, ""));
     docs.push({
       id,
       kind: "technique",
-      title: `${ref.external_id} ${o.name ?? ""}`.trim(),
+      title: `${ref.external_id} ${obj.name ?? ""}`.trim(),
       summary: clip(plain(desc.split("\n\n")[0] ?? ""), 600),
       body: desc,
-      url: ref.url ?? `https://attack.mitre.org/techniques/${ref.external_id.replace(".", "/")}/`,
-      tags: ["attack", ...(o.kill_chain_phases ?? []).map((k) => k.phase_name), ...(o.x_mitre_platforms ?? []).map((p) => p.toLowerCase().replace(/\s+/g, "-"))],
+      url: ref.url ?? o.url?.(ref.external_id) ?? `https://attack.mitre.org/techniques/${ref.external_id.replace(".", "/")}/`,
+      tags: [...baseTags, ...(obj.kill_chain_phases ?? []).map((k) => k.phase_name), ...(obj.x_mitre_platforms ?? []).map((p) => p.toLowerCase().replace(/\s+/g, "-"))],
     });
-    if (ref.external_id.includes(".")) links.push({ src: id, dst: `attack:${ref.external_id.split(".")[0]}`, rel: "child-of" });
-    for (const r of o.external_references ?? []) {
+    if (ref.external_id.includes(".")) links.push({ src: id, dst: `${prefix}:${ref.external_id.split(".")[0]}`, rel: "child-of" });
+    for (const r of obj.external_references ?? []) {
       const m = r.source_name === "capec" ? /^CAPEC-(\d+)$/.exec(r.external_id ?? "") : null;
       if (m) links.push({ src: `capec:${Number(m[1])}`, dst: id, rel: "related-technique" });
     }
@@ -192,18 +212,41 @@ export function parseAttack(bundle: { objects?: StixObject[] }): { docs: Doc[]; 
   return { docs, links, version };
 }
 
+const ATTACK_LICENSE = {
+  license: "ATT&CK Terms of Use",
+  licenseUrl: "https://attack.mitre.org/resources/legal-and-branding/terms-of-use/",
+  attribution: "© The MITRE Corporation. This work is reproduced and distributed with the permission of The MITRE Corporation. ATT&CK® is a registered trademark of The MITRE Corporation.",
+};
+
+/**
+ * The Mobile and ICS matrices live in the same repo and use the same STIX shape. MITRE numbers
+ * techniques in one shared namespace (mobile T1603 and ics T0800 do not exist in Enterprise), so
+ * the technique pages all live at attack.mitre.org/techniques/{id}/ and the bundle's own urls work.
+ */
+const attackMatrix = (id: string, name: string, matrix: "mobile" | "ics", tag: string): Source =>
+  snapshotSource(
+    { id, name, group: "mitre", homepage: `https://attack.mitre.org/matrices/${matrix}/`, ...ATTACK_LICENSE, redistribute: "full", cadenceMinutes: WEEK },
+    async (ctx) => {
+      const r = await fetchBytes(`https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/${matrix}-attack/${matrix}-attack.json`, {
+        etag: ctx.full ? undefined : (ctx.cursor.etag as string | undefined),
+        maxBytes: 256 * 1024 * 1024,
+        timeoutMs: 10 * 60_000,
+      });
+      if (r.notModified) return "unchanged";
+      const parsed = parseAttack(JSON.parse(r.body.toString("utf8")), {
+        prefix: `attack-${matrix}`,
+        version: (v) => `ATT&CK ${tag} v${v}`,
+        tags: ["attack", matrix],
+      });
+      return { ...parsed, cursor: { etag: r.etag } };
+    },
+  );
+
+export const attackMobile = attackMatrix("mitre-attack-mobile", "MITRE ATT&CK Mobile", "mobile", "Mobile");
+export const attackIcs = attackMatrix("mitre-attack-ics", "MITRE ATT&CK ICS", "ics", "ICS");
+
 export const attack: Source = snapshotSource(
-  {
-    id: "mitre-attack",
-    name: "MITRE ATT&CK Enterprise",
-    group: "mitre",
-    homepage: "https://attack.mitre.org/",
-    license: "ATT&CK Terms of Use",
-    licenseUrl: "https://attack.mitre.org/resources/legal-and-branding/terms-of-use/",
-    attribution: "© The MITRE Corporation. This work is reproduced and distributed with the permission of The MITRE Corporation. ATT&CK® is a registered trademark of The MITRE Corporation.",
-    redistribute: "full",
-    cadenceMinutes: WEEK,
-  },
+  { id: "mitre-attack", name: "MITRE ATT&CK Enterprise", group: "mitre", homepage: "https://attack.mitre.org/", ...ATTACK_LICENSE, redistribute: "full", cadenceMinutes: WEEK },
   async (ctx) => {
     const r = await fetchBytes("https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json", {
       etag: ctx.full ? undefined : (ctx.cursor.etag as string | undefined),
@@ -215,4 +258,76 @@ export const attack: Source = snapshotSource(
   },
 );
 
-export const MITRE_SOURCES: Source[] = [cwe, capec, attack];
+// ---------------------------------------------------------------------------
+// ATLAS (AI systems), STIX 2.1: techniques AML.T…, mitigations AML.M…
+// ---------------------------------------------------------------------------
+
+/** Techniques and mitigations as docs; subtechnique-of and mitigates relationships as links. */
+export function parseAtlas(bundle: { objects?: StixObject[] }): { docs: Doc[]; links: Link[] } {
+  const idOf = new Map<string, string>();
+  const docs: Doc[] = [];
+  const links: Link[] = [];
+  for (const o of bundle.objects ?? []) {
+    if ((o.type !== "attack-pattern" && o.type !== "course-of-action") || o.revoked || o.x_mitre_deprecated) continue;
+    const ref = o.external_references?.find((r) => r.source_name === "mitre-atlas" && r.external_id);
+    if (!ref?.external_id || !o.id) continue;
+    const mitigation = o.type === "course-of-action";
+    const id = `atlas:${ref.external_id}`;
+    idOf.set(o.id, id);
+    const desc = cleanMarkdown(o.description ?? "");
+    docs.push({
+      id,
+      kind: mitigation ? "control" : "technique",
+      title: `${ref.external_id} ${o.name ?? ""}`.trim(),
+      summary: clip(plain(desc.split("\n\n")[0] ?? ""), 600),
+      body: desc,
+      url: ref.url ?? `https://atlas.mitre.org/${mitigation ? "mitigations" : "techniques"}/${ref.external_id}`,
+      tags: ["atlas", "ai", ...(mitigation ? ["mitigation"] : [])],
+    });
+  }
+  for (const r of bundle.objects ?? []) {
+    if (r.type !== "relationship" || !r.source_ref || !r.target_ref) continue;
+    const src = idOf.get(r.source_ref);
+    const dst = idOf.get(r.target_ref);
+    if (!src || !dst) continue;
+    if (r.relationship_type === "subtechnique-of") links.push({ src, dst, rel: "child-of" });
+    else if (r.relationship_type === "mitigates") {
+      // Direction-agnostic: the link always reads mitigation -> technique.
+      if (src.includes(":AML.M")) links.push({ src, dst, rel: "mitigates" });
+      else if (dst.includes(":AML.M")) links.push({ src: dst, dst: src, rel: "mitigates" });
+    }
+  }
+  return { docs, links };
+}
+
+export const atlas: Source = snapshotSource(
+  {
+    id: "mitre-atlas",
+    name: "MITRE ATLAS",
+    group: "mitre",
+    homepage: "https://atlas.mitre.org/",
+    license: "ATLAS Terms of Use",
+    licenseUrl: "https://atlas.mitre.org/",
+    attribution: "© The MITRE Corporation. ATLAS™ content is reproduced and distributed with the permission of The MITRE Corporation. ATLAS is a trademark of The MITRE Corporation.",
+    redistribute: "full",
+    cadenceMinutes: WEEK,
+  },
+  async (ctx) => {
+    const r = await fetchBytes("https://raw.githubusercontent.com/mitre-atlas/atlas-navigator-data/main/dist/stix-atlas.json", {
+      etag: ctx.full ? undefined : (ctx.cursor.etag as string | undefined),
+      maxBytes: 64 * 1024 * 1024,
+      timeoutMs: 5 * 60_000,
+    });
+    if (r.notModified) return "unchanged";
+    let version: string | undefined;
+    try {
+      const rel = await fetchJson<{ tag_name?: string }>("https://api.github.com/repos/mitre-atlas/atlas-data/releases/latest", { maxBytes: 1024 * 1024 });
+      if (rel.tag_name) version = `ATLAS ${rel.tag_name}`;
+    } catch {
+      // The release label is cosmetic; the bundle itself is what matters.
+    }
+    return { ...parseAtlas(JSON.parse(r.body.toString("utf8"))), version, cursor: { etag: r.etag } };
+  },
+);
+
+export const MITRE_SOURCES: Source[] = [cwe, capec, attack, attackMobile, attackIcs, atlas];

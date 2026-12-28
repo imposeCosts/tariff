@@ -154,5 +154,12 @@ describe("ids", () => {
     expect(resolveId("cve-2021-44228")).toEqual({ type: "vuln", id: "CVE-2021-44228" });
     expect(resolveId("GHSA-JFH8-C2JP-5V3Q")).toEqual({ type: "vuln", id: "GHSA-jfh8-c2jp-5v3q" });
     expect(resolveId("MAL-2025-1234")).toEqual({ type: "vuln", id: "MAL-2025-1234" });
+    expect(resolveId("AML.T0001")).toEqual({ type: "doc", id: "atlas:AML.T0001" });
+    expect(resolveId("MASTG-TEST-0326")).toEqual({ type: "doc", id: "mastg:MASTG-TEST-0326" });
+    expect(resolveId("MASWE-0018")).toEqual({ type: "doc", id: "maswe:MASWE-0018" });
+    expect(resolveId("ICSA-26-061-01")).toEqual({ type: "doc", id: "cisa:ICSA-26-061-01" });
+    expect(resolveId("RHSA-2026:122897")).toEqual({ type: "doc", id: "redhat:RHSA-2026:122897" });
+    expect(resolveId("attack-mobile:T1603")).toEqual({ type: "doc", id: "attack-mobile:T1603" });
+    expect(resolveId("attack-ics:T0800")).toEqual({ type: "doc", id: "attack-ics:T0800" });
   });
 });

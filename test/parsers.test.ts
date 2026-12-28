@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { parseCsaf } from "../src/sources/cisa.js";
 import { parseCapec, parseCwe, parseAttack } from "../src/sources/mitre.js";
-import { controlLabel, parse80053, parseCprt } from "../src/sources/nist.js";
-import { cheatSheetsIn, parseAsvs, parseCheatSheet, parseMasvs, parseTopTen, parseWstg } from "../src/sources/owasp.js";
+import { controlLabel, parse80053, parseCprt, parseOscal } from "../src/sources/nist.js";
+import { cheatSheetsIn, frontMatter, parseAgenticSkills, parseAsvs, parseCheatSheet, parseMasvs, parseMaswe, parseMastg, parseTopTen, parseWstg } from "../src/sources/owasp.js";
 import { fillIns, sansSlugs } from "../src/sources/policy.js";
+import { parseRhAdvisory } from "../src/sources/redhat.js";
 import { parseCveRecord, parseEpss, parseOsvRecord, planCveDeltas } from "../src/sources/vulns.js";
 import { cleanMarkdown, firstParagraph, section } from "../src/util/text.js";
 
@@ -218,5 +220,117 @@ describe("policy templates", () => {
       "password-policy",
     ]);
     expect(fillIns("{{companyName}} must {{#if x}}")).toBe("[companyName] must [if]");
+  });
+});
+
+describe("advisories and frontmatter sources", () => {
+  it("CSAF: id from tracking, products at any depth, CVE and CWE links", () => {
+    const r = parseCsaf(
+      {
+        document: {
+          title: "Widget Advisory",
+          tracking: { id: "ICSA-26-061-01", status: "final", version: "1", initial_release_date: "2026-03-01T00:00:00Z", current_release_date: "2026-03-02T00:00:00Z" },
+          references: [{ url: "https://www.cisa.gov/news-events/advisories/icsa-26-061-01" }],
+        },
+        vulnerabilities: [
+          { cve: "CVE-2026-9999", cwe: { id: "CWE-79" }, notes: [{ category: "summary", text: "Remote code execution." }], remediations: [{ description: "Update." }] },
+          { cve: "CVE-2026-8888" },
+        ],
+        product_tree: { branches: [{ category: "product_name", name: "Widget", branches: [{ category: "product_name", name: "Widget 2" }] }] },
+      },
+      "csaf_files/OT/white/2026/icsa-26-061-01.json",
+    );
+    expect(r.doc.id).toBe("cisa:ICSA-26-061-01");
+    expect(r.doc.kind).toBe("advisory");
+    expect(r.doc.title).toBe("ICSA-26-061-01 Widget Advisory");
+    expect(r.doc.body).toContain("Widget 2");
+    expect(r.doc.body).toContain("## Remediation");
+    expect(r.doc.url).toBe("https://www.cisa.gov/news-events/advisories/icsa-26-061-01");
+    expect(r.doc.tags).toEqual(expect.arrayContaining(["cisa", "advisory", "ot", "2026"]));
+    expect(r.links).toEqual([
+      { src: "cisa:ICSA-26-061-01", dst: "CVE-2026-9999", rel: "covers" },
+      { src: "cisa:ICSA-26-061-01", dst: "CVE-2026-8888", rel: "covers" },
+      { src: "cisa:ICSA-26-061-01", dst: "cwe:79", rel: "maps-to" },
+    ]);
+  });
+
+  it("CSAF: falls back to the file name and to document notes", () => {
+    const r = parseCsaf({ document: { title: "T", notes: [{ category: "general", text: "General note text." }] } }, "csaf_files/IT/white/icsa-26-001-01.json");
+    expect(r.doc.id).toBe("cisa:ICSA-26-001-01");
+    expect(r.doc.summary).toBe("General note text.");
+  });
+
+  it("Red Hat: severity, CVEs and packages in the summary, CVE links", () => {
+    const r = parseRhAdvisory({ RHSA: "RHSA-2026:1111", severity: "Important", released_on: "2026-05-01T00:00:00Z", CVEs: ["CVE-2026-1", "CVE-2026-2"], released_packages: ["p1", "p2", "p3", "p4"] });
+    expect(r.doc.id).toBe("redhat:RHSA-2026:1111");
+    expect(r.doc.kind).toBe("advisory");
+    expect(r.doc.summary).toContain("Severity: Important");
+    expect(r.doc.summary).toContain("CVE-2026-1, CVE-2026-2");
+    expect(r.doc.summary).not.toContain("p4");
+    expect(r.doc.url).toBe("https://access.redhat.com/errata/RHSA-2026:1111");
+    expect(r.links).toEqual([
+      { src: "redhat:RHSA-2026:1111", dst: "CVE-2026-1", rel: "covers" },
+      { src: "redhat:RHSA-2026:1111", dst: "CVE-2026-2", rel: "covers" },
+    ]);
+  });
+
+  it("frontmatter: splits YAML, and treats bad YAML as body", () => {
+    expect(frontMatter("---\nid: X\n---\nbody")).toEqual({ fm: { id: "X" }, body: "body" });
+    const bad = frontMatter("---\nid: [unclosed\n---\nbody");
+    expect(bad.fm).toEqual({});
+    expect(bad.body).toContain("id: [unclosed");
+  });
+
+  it("MASWE: weakness with MASVS and CWE mappings", () => {
+    const r = parseMaswe(
+      "weaknesses/MASVS-CRYPTO/MASWE-0003.md",
+      "---\nid: MASWE-0003\ntitle: Insecure Communication\nplatform: android\nmappings:\n  masvs-v2: [MASVS-CRYPTO-1]\n  cwe: [319]\n---\n\n## Overview\n\nTraffic is sent in the clear, so anyone on the network can read it.",
+      "sha",
+    );
+    expect(r.docs[0]).toMatchObject({ id: "maswe:MASWE-0003", kind: "weakness", title: "MASWE-0003: Insecure Communication" });
+    expect(r.docs[0]!.summary).toBe("Traffic is sent in the clear, so anyone on the network can read it.");
+    expect(r.links).toEqual([
+      { src: "maswe:MASWE-0003", dst: "masvs:MASVS-CRYPTO-1", rel: "maps-to" },
+      { src: "maswe:MASWE-0003", dst: "cwe:319", rel: "maps-to" },
+    ]);
+  });
+
+  it("MASTG: tests, @refs and maswe links; unknown ids skipped", () => {
+    const r = parseMastg(
+      "tests/android/MASVS-CRYPTO/MASTG-TEST-0010.md",
+      "---\nid: MASTG-TEST-0010\nplatform: android\nmaswe: [MASWE-0003]\n---\n\n## Overview\n\nChecks the cipher suite. See @MASTG-TECH-0064 and @MASTG-TEST-0011.",
+      "sha",
+    );
+    expect(r.docs[0]!.id).toBe("mastg:MASTG-TEST-0010");
+    expect(r.links).toEqual([
+      { src: "mastg:MASTG-TEST-0010", dst: "maswe:MASWE-0003", rel: "tests-for" },
+      { src: "mastg:MASTG-TEST-0010", dst: "mastg:MASTG-TECH-0064", rel: "references" },
+      { src: "mastg:MASTG-TEST-0010", dst: "mastg:MASTG-TEST-0011", rel: "references" },
+    ]);
+    expect(parseMastg("tests/x.md", "---\nid: not-an-id\n---\nbody", "sha").docs).toEqual([]);
+  });
+
+  it("Agentic Skills: AST code from the title, CWE links", () => {
+    const r = parseAgenticSkills("ast03.md", "---\ntitle: AST03 — Tool Misuse\n---\n\n## Description\n\nThe agent calls a tool with user data (CWE-918).", "sha");
+    expect(r.docs[0]!.id).toBe("owasp-agentic-skills-top10:2026:AST03");
+    expect(r.links).toContainEqual({ src: "owasp-agentic-skills-top10:2026:AST03", dst: "cwe:918", rel: "maps-to" });
+  });
+
+  it("OSCAL: skipEmpty drops prose-less controls (SP 800-171)", () => {
+    const r = parseOscal(
+      { catalog: { groups: [{ id: "G", title: "Access Control", controls: [{ id: "SP_800_171_03.01.01", title: "Accounts", parts: [{ name: "statement", prose: "Define accounts." }] }, { id: "SP_800_171_03.01.02", title: "Empty", parts: [] }] }] } },
+      { prefix: "nist-800-171", idOf: (id) => id.replace(/^SP_800_171_/, "").split(".").map((s) => s.replace(/^0+(?=\d)/, "")).join("."), tags: [], url: "u", skipEmpty: true },
+    );
+    expect(r.docs.map((d) => d.id)).toEqual(["nist-800-171:3.1.1"]);
+  });
+
+  it("ATT&CK Mobile: matrix prefix, tags and version label", () => {
+    const r = parseAttack(
+      { objects: [{ type: "x-mitre-collection", x_mitre_version: "20.2" }, { type: "attack-pattern", name: "Msg Hooking", external_references: [{ source_name: "mitre-attack", external_id: "T1603", url: "https://attack.mitre.org/techniques/T1603" }] }] },
+      { prefix: "attack-mobile", version: (v) => `ATT&CK Mobile v${v}`, tags: ["attack", "mobile"] },
+    );
+    expect(r.version).toBe("ATT&CK Mobile v20.2");
+    expect(r.docs[0]).toMatchObject({ id: "attack-mobile:T1603", url: "https://attack.mitre.org/techniques/T1603" });
+    expect(r.docs[0]!.tags).toEqual(["attack", "mobile"]);
   });
 });

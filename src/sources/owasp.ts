@@ -337,4 +337,143 @@ export const masvs: Source = snapshotSource(
   },
 );
 
-export const OWASP_SOURCES: Source[] = [cheatSheets, top10, apiTop10, llmTop10, asvs, wstg, masvs];
+// ---------------------------------------------------------------------------
+// MASWE, MASTG and the Agentic Skills Top 10: Markdown with YAML frontmatter
+// ---------------------------------------------------------------------------
+
+/** Split YAML frontmatter from the Markdown body. Unparsable frontmatter is treated as body. */
+export function frontMatter(md: string): { fm: Record<string, unknown>; body: string } {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(md);
+  if (!m) return { fm: {}, body: md };
+  try {
+    return { fm: (YAML.parse(m[1]!) as Record<string, unknown>) ?? {}, body: md.slice(m[0].length) };
+  } catch {
+    return { fm: {}, body: md };
+  }
+}
+
+const arrOf = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
+
+/** MASWE: mobile weaknesses, the bridge between MASVS controls and MASTG tests. */
+export function parseMaswe(p: string, md: string, sha: string): { docs: Doc[]; links: Link[] } {
+  const { fm, body } = frontMatter(md);
+  const text = cleanMarkdown(body);
+  const id = String(fm.id ?? /MASWE-\d{4}/.exec(p)?.[0] ?? "");
+  if (!id) return { docs: [], links: [] };
+  const mappings = (fm.mappings ?? {}) as Record<string, unknown>;
+  const doc: Doc = {
+    id: `maswe:${id}`,
+    kind: "weakness",
+    title: `${id}: ${fm.title ?? ""}`.trim(),
+    summary: firstParagraph(section(text, /^overview/i) || text),
+    body: cleanMarkdown(`${fm.requirement ? `Requirement: ${fm.requirement}\n\n` : ""}${body}`),
+    url: githubBlob("OWASP/maswe", sha, p),
+    tags: ["owasp", "maswe", ...arrOf(fm.platform), p.split("/")[1]!],
+  };
+  const links: Link[] = [
+    ...arrOf(mappings["masvs-v2"]).map((c) => ({ src: doc.id, dst: `masvs:${c}`, rel: "maps-to" as const })),
+    ...arrOf(mappings.cwe).map((c) => ({ src: doc.id, dst: `cwe:${Number(c)}`, rel: "maps-to" as const })),
+  ];
+  return { docs: [doc], links };
+}
+
+export const maswe = repoMarkdownSource(
+  {
+    id: "owasp-maswe",
+    name: "OWASP Mobile Application Security Weakness Enumeration",
+    group: "owasp",
+    homepage: "https://mas.owasp.org/MASWE/",
+    ...OWASP_LICENSE,
+    attribution: attribution("OWASP MASWE"),
+    redistribute: "full",
+    cadenceMinutes: WEEK,
+  },
+  "OWASP/maswe",
+  "main",
+  (p) => /^weaknesses\/[^/]+\/MASWE-\d{4}\.md$/.test(p),
+  (p, md, sha) => parseMaswe(p, md, sha),
+);
+
+/** MASTG: the mobile testing guide (tests, best practices, tools, knowledge, techniques). */
+export function parseMastg(p: string, md: string, sha: string): { docs: Doc[]; links: Link[] } {
+  const { fm, body } = frontMatter(md);
+  const text = cleanMarkdown(body);
+  const base = p.split("/").pop()!.replace(/\.md$/, "");
+  const id = String(fm.id ?? base);
+  if (!/^MASTG-(TEST|BEST|TOOL|KNOW|TECH)-\d{4}$/.test(id)) return { docs: [], links: [] };
+  const doc: Doc = {
+    id: `mastg:${id}`,
+    kind: "guide",
+    title: `${id} ${fm.title ?? firstHeading(text)}`.trim(),
+    summary: firstParagraph(section(text, /^overview/i) || text),
+    body: text,
+    url: githubBlob("OWASP/mastg", sha, p),
+    tags: ["owasp", "mastg", ...(fm.platform ? [String(fm.platform)] : []), ...arrOf(fm.type), id.split("-")[1]!.toLowerCase()],
+  };
+  const refs = new Set([...arrOf(fm.knowledge), ...arrOf(fm["best-practices"])]);
+  for (const m of text.matchAll(/@MASTG-(?:KNOW|TECH|TEST|BEST|TOOL)-\d{4}/g)) refs.add(m[0].slice(1));
+  refs.delete(id);
+  const links: Link[] = [
+    ...arrOf(fm.maswe).map((w) => ({ src: doc.id, dst: `maswe:${w}`, rel: "tests-for" as const })),
+    ...[...refs].map((r) => ({ src: doc.id, dst: `mastg:${r}`, rel: "references" as const })),
+  ];
+  return { docs: [doc], links };
+}
+
+export const mastg = repoMarkdownSource(
+  {
+    id: "owasp-mastg",
+    name: "OWASP Mobile Application Security Testing Guide",
+    group: "owasp",
+    homepage: "https://mas.owasp.org/MASTG/",
+    ...OWASP_LICENSE,
+    attribution: attribution("OWASP MASTG"),
+    redistribute: "full",
+    cadenceMinutes: WEEK,
+  },
+  "OWASP/mastg",
+  "master",
+  (p) => /^(tests-beta|tests|best-practices|tools|knowledge|techniques)\//.test(p) && /MASTG-(TEST|BEST|TOOL|KNOW|TECH)-\d{4}\.md$/.test(p),
+  (p, md, sha) => parseMastg(p, md, sha),
+);
+
+/** OWASP Agentic Skills Top 10: risks in the skill packages agents load (SKILL.md, skill.json, …). */
+export function parseAgenticSkills(p: string, md: string, sha: string): { docs: Doc[]; links: Link[] } {
+  const { fm, body } = frontMatter(md);
+  const text = cleanMarkdown(body);
+  const code = /AST(\d{2})/.exec(String(fm.title ?? ""))?.[1] ?? /^ast(\d{2})\.md$/.exec(p)?.[1]?.toUpperCase();
+  if (!code) return { docs: [], links: [] };
+  const doc: Doc = {
+    id: `owasp-agentic-skills-top10:2026:AST${code}`,
+    kind: "guide",
+    title: String(fm.title ?? `AST${code}`),
+    summary: firstParagraph(section(text, /^description/i) || text),
+    body: text,
+    url: githubBlob("OWASP/www-project-agentic-skills-top-10", sha, p),
+    tags: ["owasp", "top-10", "agentic", "ai", "skills"],
+  };
+  const links: Link[] = [
+    ...cwesIn(text).map((c) => ({ src: doc.id, dst: c, rel: "maps-to" as const })),
+    ...cheatSheetsIn(md).map((x) => ({ src: doc.id, dst: x, rel: "references" as const })),
+  ];
+  return { docs: [doc], links };
+}
+
+export const agenticSkillsTop10 = repoMarkdownSource(
+  {
+    id: "owasp-agentic-skills-top10",
+    name: "OWASP Agentic Skills Top 10:2026",
+    group: "owasp",
+    homepage: "https://owasp.org/www-project-agentic-skills-top-10/",
+    ...OWASP_LICENSE,
+    attribution: attribution("OWASP Agentic Skills Top 10:2026"),
+    redistribute: "full",
+    cadenceMinutes: WEEK,
+  },
+  "OWASP/www-project-agentic-skills-top-10",
+  "main",
+  (p) => /^ast\d{2}\.md$/.test(p),
+  (p, md, sha) => parseAgenticSkills(p, md, sha),
+);
+
+export const OWASP_SOURCES: Source[] = [cheatSheets, top10, apiTop10, llmTop10, asvs, wstg, masvs, maswe, mastg, agenticSkillsTop10];

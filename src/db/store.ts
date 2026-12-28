@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { SCHEMA } from "./schema.js";
 
-export const DOC_KINDS = ["guide", "requirement", "weakness", "attack-pattern", "technique", "control", "policy-template"] as const;
+export const DOC_KINDS = ["guide", "requirement", "weakness", "attack-pattern", "technique", "control", "policy-template", "advisory"] as const;
 export type DocKind = (typeof DOC_KINDS)[number];
 
 export interface Doc {

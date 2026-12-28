@@ -24,6 +24,8 @@ let logs: string[];
 const ctx = (o: Partial<SyncContext> = {}): SyncContext => ({ store, cacheDir, log: (m) => logs.push(m), cursor: {}, full: false, cooldownDays: 7, ...o });
 const docIds = () => (store.q("SELECT id FROM docs ORDER BY id").all() as Array<{ id: string }>).map((d) => d.id);
 const vulnIds = () => (store.q("SELECT id FROM vulns ORDER BY id").all() as Array<{ id: string }>).map((d) => d.id);
+const links = () => (store.q("SELECT src, dst, rel FROM links ORDER BY src, dst").all() as Array<{ src: string; dst: string; rel: string }>).map((l) => [l.src, l.dst, l.rel]);
+const doc = (id: string) => store.q("SELECT * FROM docs WHERE id = ?").get(id) as { id: string; kind: string; title: string; summary: string; body: string | null; url: string | null; version: string | null; tags: string } | undefined;
 const zip = (entries: Parameters<typeof writeZip>[1]) => readFileSync(writeZip(path.join(tmp(), "z.zip"), entries));
 
 beforeEach(() => {
@@ -55,6 +57,9 @@ describe("guides from a pinned GitHub repo", () => {
     { id: "owasp-llm-top10", keep: "2_0_vulns/LLM01_PromptInjection.md", skip: "2_0_vulns/LLM00_Preface.md", md: "## LLM01:2025 Prompt Injection", doc: "owasp-llm-top10:2025:LLM01" },
     { id: "owasp-wstg", keep: "document/4-Tests/05.md", skip: "document/README.md", md: "# Testing for SQL Injection\n\nWSTG-INPV-05", doc: "wstg:WSTG-INPV-05" },
     { id: "jupiterone-policies", keep: "templates/policies/access.md.tmpl", skip: "docs/x.md", md: "# Access for {{companyName}}", doc: "jupiterone-policy:policy/access" },
+    { id: "owasp-maswe", keep: "weaknesses/MASVS-AUTH/MASWE-0018.md", skip: "README.md", md: "---\nid: MASWE-0018\ntitle: Missing Auth\nrequirement: Enforce auth.\nmappings:\n  masvs-v2: [MASVS-AUTH-1]\n  cwe: [306]\n---\n\n## Overview\n\nNo auth on components.", doc: "maswe:MASWE-0018" },
+    { id: "owasp-mastg", keep: "tests-beta/android/MASVS-AUTH/MASTG-TEST-0326.md", skip: "README.md", md: "---\nid: MASTG-TEST-0326\nplatform: android\nmaswe: [MASWE-0021]\n---\n\n## Overview\n\nChecks biometric fallback.", doc: "mastg:MASTG-TEST-0326" },
+    { id: "owasp-agentic-skills-top10", keep: "ast01.md", skip: "README.md", md: "---\ntitle: AST01 — Malicious Skills\n---\n\n## Description\n\nSkills with hidden payloads.", doc: "owasp-agentic-skills-top10:2026:AST01" },
   ];
 
   it.each(cases)("$id loads the matching files and saves the pin", async ({ id, keep, skip, md, doc }) => {
@@ -70,7 +75,7 @@ describe("guides from a pinned GitHub repo", () => {
     expect(calls.filter((c) => c.url.includes("raw."))).toHaveLength(1);
   });
 
-  it.each([...cases.map((c) => c.id), "owasp-asvs", "owasp-masvs", "nist-800-53"])("%s stops early when the pin has not moved", async (id) => {
+  it.each([...cases.map((c) => c.id), "owasp-asvs", "owasp-masvs", "nist-800-53", "nist-ai-rmf", "nist-800-171", "nist-800-172"])("%s stops early when the pin has not moved", async (id) => {
     const calls = fakeFetch([["/commits?", commit]]);
     expect(await source(id).sync(ctx({ cursor: { pin: PIN } }))).toEqual({ items: 0, unchanged: true, cursor: { pin: PIN } });
     expect(calls).toHaveLength(1);
@@ -92,6 +97,22 @@ describe("guides from a pinned GitHub repo", () => {
     ]);
     expect((await source("owasp-asvs").sync(ctx())).items).toBe(1);
     expect(store.q("SELECT dst FROM links ORDER BY dst").all().map((l) => l.dst)).toEqual(["cwe:564", "cwe:89"]);
+  });
+
+  it("AI RMF, SP 800-171 and SP 800-172 catalogs", async () => {
+    const cat = (id: string, extra?: object) => ({
+      catalog: { metadata: { version: "1.0.0" }, groups: [{ id: "G", title: "Family", controls: [{ id, title: "Req", parts: [{ name: "statement", prose: "Do it." }] }, ...(extra ? [extra] : [])] }] },
+    });
+    fakeFetch([
+      ["/commits?", commit],
+      ["NIST_AI-RMF_v1_catalog.json", cat("GOVERN_1")],
+      ["NIST_SP800-171_rev3_catalog.json", cat("SP_800_171_03.01.01", { id: "SP_800_171_03.01.02", title: "", parts: [] })],
+      ["NIST_SP800-172_rev3_catalog.json", cat("SP_800_172_03.01.01E")],
+    ]);
+    expect((await source("nist-ai-rmf").sync(ctx())).items).toBe(1);
+    expect((await source("nist-800-171").sync(ctx())).items).toBe(1); // the prose-less control is skipped
+    expect((await source("nist-800-172").sync(ctx())).items).toBe(1);
+    expect(docIds()).toEqual(["nist-800-171:3.1.1", "nist-800-172:3.1.1E", "nist-ai-rmf:GOVERN_1"]);
   });
 
   it("MASVS and SP 800-53", async () => {
@@ -132,6 +153,8 @@ describe("catalogues with an ETag", () => {
   const etagged: Array<[string, string, string]> = [
     ["mitre-capec", `<Attack_Pattern_Catalog Version="3"><Attack_Patterns><Attack_Pattern ID="7" Name="Blind SQLi"><Description>x</Description><Mitigations><Mitigation>Validate.</Mitigation></Mitigations></Attack_Pattern></Attack_Patterns></Attack_Pattern_Catalog>`, "capec:7"],
     ["mitre-attack", JSON.stringify({ objects: [{ type: "attack-pattern", name: "Phishing", x_mitre_platforms: ["Office Suite"], external_references: [{ source_name: "mitre-attack", external_id: "T1566" }] }, { type: "attack-pattern", name: "no reference" }] }), "attack:T1566"],
+    ["mitre-attack-mobile", JSON.stringify({ objects: [{ type: "attack-pattern", name: "Msg Hooking", external_references: [{ source_name: "mitre-attack", external_id: "T1603", url: "https://attack.mitre.org/techniques/T1603" }] }] }), "attack-mobile:T1603"],
+    ["mitre-attack-ics", JSON.stringify({ objects: [{ type: "attack-pattern", name: "Malware ICS", external_references: [{ source_name: "mitre-attack", external_id: "T0800" }] }] }), "attack-ics:T0800"],
     ["nist-csf", JSON.stringify(cprt("function", "GV")), "csf:GV"],
     ["nist-ssdf", JSON.stringify(cprt("practice", "PW.4")), "ssdf:PW.4"],
   ];
@@ -223,6 +246,152 @@ describe("KEV and EPSS", () => {
     expect(store.q("SELECT count(*) n FROM epss").get()).toEqual({ n: 1000 });
     fakeFetch([["epss_scores", () => csv(1000, "")]]);
     expect((await source("first-epss").sync(ctx())).version).toBe("");
+  });
+});
+
+describe("ATLAS", () => {
+  it("keeps techniques and mitigations, links subtechniques and fixes mitigation direction", async () => {
+    const bundle = {
+      objects: [
+        { type: "attack-pattern", id: "bundle--kill-chain", name: "Poison Training Data", external_references: [{ source_name: "mitre-atlas", external_id: "AML.T0001" }] },
+        { type: "attack-pattern", id: "bundle--sub", name: "Poison via Labels", external_references: [{ source_name: "mitre-atlas", external_id: "AML.T0001.001" }] },
+        { type: "course-of-action", id: "bundle--mit", name: "Input Filtering", external_references: [{ source_name: "mitre-atlas", external_id: "AML.M0001" }] },
+        { type: "relationship", source_ref: "bundle--sub", target_ref: "bundle--kill-chain", relationship_type: "subtechnique-of" },
+        { type: "relationship", source_ref: "bundle--mit", target_ref: "bundle--kill-chain", relationship_type: "mitigates" },
+      ],
+    };
+    fakeFetch([["stix-atlas.json", bundle], ["releases/latest", { tag_name: "v4.2.0" }]]);
+    expect((await source("mitre-atlas").sync(ctx())).items).toBe(3);
+    expect(docIds()).toEqual(["atlas:AML.M0001", "atlas:AML.T0001", "atlas:AML.T0001.001"]);
+    expect(links()).toEqual([
+      ["atlas:AML.M0001", "atlas:AML.T0001", "mitigates"],
+      ["atlas:AML.T0001.001", "atlas:AML.T0001", "child-of"],
+    ]);
+    expect(doc("atlas:AML.M0001")!.kind).toBe("control");
+  });
+});
+
+describe("CISA advisories", () => {
+  const sha = (n: string) => n.repeat(40);
+  const csaf = (id: string) => ({
+    document: {
+      title: `${id} Advisory`,
+      tracking: { id, status: "final", version: "1", initial_release_date: "2026-03-01T00:00:00Z", current_release_date: "2026-03-02T00:00:00Z" },
+      references: [{ url: `https://www.cisa.gov/news-events/advisories/${id}` }],
+    },
+    vulnerabilities: [{ cve: "CVE-2026-9999", cwe: { id: "CWE-79" }, notes: [{ category: "summary", text: "Remote code execution in the product." }], remediations: [{ description: "Update." }] }],
+    product_tree: { branches: [{ category: "product_name", name: "Widget", branches: [{ category: "product_name", name: "Widget 2" }] }] },
+  });
+  const tree = (rows: Array<[string, string]>) => ({ tree: rows.map(([p, s]) => ({ path: p, type: "blob", sha: s })) });
+
+  it("fetches what changed, keeps the rest, and drops withdrawn advisories", async () => {
+    const commits = ["api.github.com/repos/cisagov/CSAF/commits?", [{ sha: SHA, commit: { committer: { date: PIN.date } } }]];
+    fakeFetch([
+      commits,
+      ["git/trees", tree([["csaf_files/OT/white/icsa-26-061-01.json", sha("a")], ["csaf_files/IT/white/icsa-26-062-01.json", sha("b")], ["csaf_files/OT/white/icsa-26-061-01.json.asc", sha("c")], ["csaf_files/metadata.json", sha("d")]])],
+      ["icsa-26-061-01.json", csaf("ICSA-26-061-01")],
+      ["icsa-26-062-01.json", csaf("ICSA-26-062-01")],
+    ]);
+    const first = ctx();
+    const r1 = await source("cisa-advisories").sync(first);
+    expect(r1.items).toBe(2);
+    expect(docIds().sort()).toEqual(["cisa:ICSA-26-061-01", "cisa:ICSA-26-062-01"]);
+    expect(links()).toEqual([
+      ["cisa:ICSA-26-061-01", "CVE-2026-9999", "covers"],
+      ["cisa:ICSA-26-061-01", "cwe:79", "maps-to"],
+      ["cisa:ICSA-26-062-01", "CVE-2026-9999", "covers"],
+      ["cisa:ICSA-26-062-01", "cwe:79", "maps-to"],
+    ]);
+    const stored = doc("cisa:ICSA-26-061-01")!;
+    expect(stored.kind).toBe("advisory");
+    expect(stored.body).toContain("Widget 2");
+    expect(stored.body).toContain("Remote code execution");
+    expect(stored.url).toBe("https://www.cisa.gov/news-events/advisories/ICSA-26-061-01");
+    expect(stored.tags).toContain("2026");
+    expect(stored.tags).toContain("ot");
+
+    // Nothing changed: unchanged, nothing fetched again.
+    fakeFetch([commits, ["git/trees", tree([["csaf_files/OT/white/icsa-26-061-01.json", sha("a")], ["csaf_files/IT/white/icsa-26-062-01.json", sha("b")]])]]);
+    expect((await source("cisa-advisories").sync(ctx({ cursor: r1.cursor }))).unchanged).toBe(true);
+
+    // One advisory revised, one withdrawn: only the revised file is fetched, the withdrawn doc is dropped.
+    fakeFetch([
+      commits,
+      ["git/trees", tree([["csaf_files/OT/white/icsa-26-061-01.json", sha("e")]])],
+      ["icsa-26-061-01.json", { ...csaf("ICSA-26-061-01"), document: { title: "Revised", tracking: { id: "ICSA-26-061-01", status: "final", version: "2" } } }],
+    ]);
+    const r2 = await source("cisa-advisories").sync(ctx({ cursor: r1.cursor }));
+    expect(r2.items).toBe(1);
+    expect(docIds()).toEqual(["cisa:ICSA-26-061-01"]);
+    expect(doc("cisa:ICSA-26-061-01")!.title).toContain("Revised");
+
+    // Full sync keeps everything regardless of the manifest.
+    fakeFetch([
+      commits,
+      ["git/trees", tree([["csaf_files/OT/white/icsa-26-061-01.json", sha("a")], ["csaf_files/IT/white/icsa-26-062-01.json", sha("b")]])],
+      ["icsa-26-061-01.json", csaf("ICSA-26-061-01")],
+      ["icsa-26-062-01.json", csaf("ICSA-26-062-01")],
+    ]);
+    expect((await source("cisa-advisories").sync(ctx({ full: true }))).items).toBe(2);
+  });
+});
+
+describe("Red Hat advisories", () => {
+  it("walks back to the cursor date and merges with what is stored", async () => {
+    fakeFetch([
+      [
+        "csaf.json?page=1",
+        [
+          { RHSA: "RHSA-2026:1111", severity: "Important", released_on: "2026-05-01T00:00:00Z", CVEs: ["CVE-2026-1", "CVE-2026-2"], released_packages: ["p1", "p2", "p3", "p4"] },
+          { RHSA: "RHSA-2026:1000", severity: "Moderate", released_on: "2026-04-01T00:00:00Z", CVEs: [] },
+        ],
+      ],
+    ]);
+    const r1 = await source("redhat-advisories").sync(ctx());
+    expect(r1.items).toBe(2);
+    expect(r1.cursor.since).toBe("2026-05-01T00:00:00Z"); // the newest release date seen
+    const stored = doc("redhat:RHSA-2026:1111")!;
+    expect(stored.kind).toBe("advisory");
+    expect(stored.summary).toContain("CVE-2026-1, CVE-2026-2");
+    expect(stored.summary).not.toContain("p4");
+    expect(stored.url).toBe("https://access.redhat.com/errata/RHSA-2026:1111");
+    expect(links()).toEqual([
+      ["redhat:RHSA-2026:1111", "CVE-2026-1", "covers"],
+      ["redhat:RHSA-2026:1111", "CVE-2026-2", "covers"],
+    ]);
+
+    // Next run: only the newer advisory is fetched and merged with the stored one.
+    fakeFetch([["csaf.json?page=1", [{ RHSA: "RHSA-2026:2222", severity: "Critical", released_on: "2026-06-01T00:00:00Z", CVEs: ["CVE-2026-3"] }]]]);
+    const r2 = await source("redhat-advisories").sync(ctx({ cursor: r1.cursor }));
+    expect(r2.items).toBe(3);
+    expect(docIds().sort()).toEqual(["redhat:RHSA-2026:1000", "redhat:RHSA-2026:1111", "redhat:RHSA-2026:2222"]);
+    expect(doc("redhat:RHSA-2026:2222")!.body).toBeNull(); // summary mode
+  });
+});
+
+describe("pointer sources", () => {
+  it("carry titles, summaries and links, no upstream text", async () => {
+    expect((await source("nist-guides").sync(ctx())).items).toBe(6);
+    expect((await source("cisa-guides").sync(ctx())).items).toBe(2);
+    expect((await source("eu-regulations").sync(ctx())).items).toBe(5);
+    expect(docIds().sort()).toEqual([
+      "cisa-guide:cross-sector-cpg",
+      "cisa-guide:zero-trust-maturity-model",
+      "eur:ai-act",
+      "eur:cra",
+      "eur:dora",
+      "eur:gdpr",
+      "eur:nis2",
+      "nist-sp:800-122",
+      "nist-sp:800-161",
+      "nist-sp:800-190",
+      "nist-sp:800-207",
+      "nist-sp:800-30",
+      "nist-sp:800-61",
+    ]);
+    expect(doc("eur:cra")!.summary).toContain("vulnerability");
+    expect(doc("eur:cra")!.body).toBeNull();
+    expect(links()).toEqual([]);
   });
 });
 

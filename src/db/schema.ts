@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS sources (
   cursor        TEXT NOT NULL DEFAULT '{}'
 );
 
--- Guides, requirements, weaknesses, attack patterns, techniques, controls, policy templates.
+-- Guides, requirements, weaknesses, attack patterns, techniques, controls, policy templates, advisories.
 CREATE TABLE IF NOT EXISTS docs (
   id         TEXT PRIMARY KEY,
   source     TEXT NOT NULL,
