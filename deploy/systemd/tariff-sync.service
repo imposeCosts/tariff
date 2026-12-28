@@ -1,0 +1,23 @@
+# /etc/systemd/system/tariff-sync.service: refresh the sources that are due (the only writer).
+[Unit]
+Description=Tariff source sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tariff
+Group=tariff
+Environment=TARIFF_DATA_DIR=/var/lib/tariff
+# Optional, raises rate limits: put NVD_API_KEY=… and GITHUB_TOKEN=… in this file (mode 0600).
+EnvironmentFile=-/etc/tariff/sync.env
+ExecStart=/usr/bin/node /opt/tariff/dist/cli.js sync --due --quiet
+TimeoutStartSec=3h
+StateDirectory=tariff
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=

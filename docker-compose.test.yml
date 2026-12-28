@@ -1,0 +1,77 @@
+# A local Tariff for testing the MCP server and REST API.
+#
+#   docker compose -f docker-compose.test.yml up --build -d
+#   docker compose -f docker-compose.test.yml logs -f seed     # first sync: about a minute
+#   curl -s localhost:8787/v1/search?q=sql+injection
+#   claude mcp add --transport http tariff-test http://127.0.0.1:8787/mcp
+#
+# `seed` loads the small sources once (OWASP, MITRE, NIST, policy templates, KEV, EPSS:
+# about 100 MB of downloads), then `serve` starts on 127.0.0.1:8787 with relaxed rate limits.
+# The full vulnerability feeds (every CVE record, OSV advisories, NVD: a few GB, ~5 minutes)
+# are opt-in:
+#
+#   docker compose -f docker-compose.test.yml --profile vulns up -d
+#
+# which also keeps everything current like production (sync --due every 15 minutes).
+# Start over:  docker compose -f docker-compose.test.yml down -v
+
+name: tariff-test
+
+x-tariff: &tariff
+  build: .
+  image: tariff:test
+  volumes:
+    - tariff-test-data:/data
+  environment: &env
+    # Optional: GitHub's API allows 60 unauthenticated requests an hour; a token raises it.
+    GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    NVD_API_KEY: ${NVD_API_KEY:-}
+  read_only: true
+  tmpfs: ["/tmp"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  seed:
+    <<: *tariff
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        node /app/dist/cli.js sync --source
+        ${TARIFF_TEST_SOURCES:-mitre-cwe mitre-capec mitre-attack owasp-cheatsheets owasp-top10 owasp-api-top10 owasp-llm-top10 owasp-asvs owasp-wstg owasp-masvs nist-800-53 nist-csf nist-ssdf sans-policies cis-controls jupiterone-policies cisa-kev first-epss}
+        || echo "seed: some sources failed; serving what loaded"
+    restart: "no"
+
+  serve:
+    <<: *tariff
+    command: ["serve", "--http", "0.0.0.0:8787"]
+    environment:
+      <<: *env
+      TARIFF_PUBLIC_URL: http://127.0.0.1:8787
+      TARIFF_RATE: "6000"
+      TARIFF_BURST: "1000"
+    ports:
+      - "127.0.0.1:8787:8787"
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Opt-in: the full vulnerability feeds, then the production refresh loop.
+  sync:
+    <<: *tariff
+    profiles: ["vulns"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          node /app/dist/cli.js sync --due || echo "sync: some sources failed (last good data kept)"
+          sleep 900
+        done
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  tariff-test-data:

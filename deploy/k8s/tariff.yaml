@@ -1,0 +1,90 @@
+# Tariff on Kubernetes: one pod with two containers sharing a volume.
+#   serve: MCP + REST on :8787, read-only
+#   sync:  the only writer; refreshes due sources every 15 minutes
+# SQLite needs one writer on a local filesystem, so both containers live in one pod on a
+# ReadWriteOnce volume. For more read capacity, run `tariff snapshot` from the sync container
+# and ship the copy to extra serve-only pods.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tariff-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tariff
+  labels: { app: tariff }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: tariff }
+  template:
+    metadata:
+      labels: { app: tariff }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: tariff-data }
+        - name: tmp
+          emptyDir: {}
+      containers:
+        - name: serve
+          image: ghcr.io/toll-dev/tariff:latest # replace with your registry
+          args: ["serve", "--http", "--trust-proxy"]
+          env:
+            - { name: TARIFF_PUBLIC_URL, value: "https://tariff.example.com" }
+          ports:
+            - { name: http, containerPort: 8787 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          securityContext: &hardened
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+        - name: sync
+          image: ghcr.io/toll-dev/tariff:latest
+          command: ["/bin/sh", "-c"]
+          args:
+            - while true; do node /app/dist/cli.js sync --due --quiet || true; sleep 900; done
+          env:
+            - name: NVD_API_KEY
+              valueFrom: { secretKeyRef: { name: tariff, key: nvd-api-key, optional: true } }
+            - name: GITHUB_TOKEN
+              valueFrom: { secretKeyRef: { name: tariff, key: github-token, optional: true } }
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { memory: 2Gi }
+          securityContext: *hardened
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tariff
+spec:
+  selector: { app: tariff }
+  ports:
+    - { name: http, port: 80, targetPort: http }

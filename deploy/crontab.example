@@ -1,0 +1,3 @@
+# Plain cron alternative (crontab -e as the tariff user). flock is optional: tariff takes its own lock.
+TARIFF_DATA_DIR=/var/lib/tariff
+*/15 * * * * /usr/bin/node /opt/tariff/dist/cli.js sync --due --quiet

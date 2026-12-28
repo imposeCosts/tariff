@@ -1,0 +1,55 @@
+# docker compose up -d
+#
+# serve: the MCP server and REST API on :8787 (read-only).
+# sync:  the only writer. Every 15 minutes it refreshes the sources that are due:
+#        CVE deltas every 15 min, OSV hourly, NVD every 2 h, KEV every 6 h, EPSS daily,
+#        guides weekly, NIST monthly. The first run loads everything (about 30-60 minutes,
+#        a few GB of downloads); serve answers from what is there so far.
+#
+# Put a TLS-terminating reverse proxy in front for public use, and set
+# TARIFF_TRUST_PROXY=1 so rate limits key on the real client address.
+
+services:
+  serve:
+    build: .
+    image: tariff:latest
+    command: ["serve", "--http"]
+    environment:
+      TARIFF_PUBLIC_URL: ${TARIFF_PUBLIC_URL:-http://localhost:8787}
+      TARIFF_TRUST_PROXY: ${TARIFF_TRUST_PROXY:-0}
+      TARIFF_RATE: ${TARIFF_RATE:-120}
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - tariff-data:/data
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  sync:
+    image: tariff:latest
+    depends_on: [serve]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          node /app/dist/cli.js sync --due --quiet || echo "sync: some sources failed (last good data kept)"
+          sleep 900
+        done
+    environment:
+      # Optional: raise NVD and GitHub API rate limits.
+      NVD_API_KEY: ${NVD_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      TARIFF_COOLDOWN_DAYS: ${TARIFF_COOLDOWN_DAYS:-7}
+    volumes:
+      - tariff-data:/data
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  tariff-data:

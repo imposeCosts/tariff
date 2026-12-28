@@ -1,0 +1,12 @@
+# pnpm settings for tariff (pnpm reads these from here, not from .npmrc).
+
+# Supply-chain cooldown: never install a version published less than 7 days ago
+# (10080 minutes), direct or transitive. Strict: if no version in a range is old
+# enough, install fails instead of quietly taking a newer one.
+minimumReleaseAge: 10080
+minimumReleaseAgeStrict: true
+# Fail closed when the registry gives no publish time for a version.
+minimumReleaseAgeIgnoreMissingTime: false
+
+# Dependency install scripts never run unless listed here with `true`.
+strictDepBuilds: true

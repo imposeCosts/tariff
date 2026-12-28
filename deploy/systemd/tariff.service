@@ -1,0 +1,31 @@
+# /etc/systemd/system/tariff.service: the MCP server and REST API (read-only).
+[Unit]
+Description=Tariff security knowledge server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tariff
+Group=tariff
+Environment=TARIFF_DATA_DIR=/var/lib/tariff
+Environment=TARIFF_PUBLIC_URL=https://tariff.example.com
+# Behind a local reverse proxy (nginx, caddy): listen on loopback and trust X-Forwarded-For.
+ExecStart=/usr/bin/node /opt/tariff/dist/cli.js serve --http 127.0.0.1:8787 --trust-proxy
+Restart=on-failure
+StateDirectory=tariff
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
